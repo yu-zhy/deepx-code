@@ -1,6 +1,9 @@
 package agent
 
-import "strings"
+import (
+	"strings"
+	"sync"
+)
 
 // RouteByKeyword 是入口路由的确定性版本 — 纯本地、零延迟,替代之前的 LLM classifier。
 //
@@ -187,4 +190,113 @@ var complexKeywords = []string{
 	"계획",
 	"조사",
 	"근본 원인",
+}
+
+// === 语义路由 ===
+
+// complexTaskPatterns 是一组描述"复杂任务"的语义模式, 用于语义路由。
+// 当 ONNX 嵌入器可用时, 用户输入与这些模式的语义相似度超过阈值即路由到 pro。
+// 相比关键词匹配, 语义匹配能覆盖同义词、近义表达和跨语言描述。
+var complexTaskPatterns = []string{
+	"重构代码架构",
+	"分析系统依赖关系",
+	"设计模块接口和抽象",
+	"排查性能瓶颈和优化",
+	"review 代码安全性和质量",
+	"多文件跨模块重构",
+	"架构设计和技术选型",
+	"分析调用链和依赖图",
+	"设计数据库表结构和查询",
+	"修复复杂 bug 分析根因",
+	"编写单元测试和集成测试",
+	"大段代码修改和重构",
+	"设计 API 接口规范",
+	"分析系统设计文档",
+	"优化算法和数据结构",
+}
+
+// patternVecs 缓存复杂任务模式的语义向量。
+var patternVecs map[string]map[string]float64
+var patternVecsOnce sync.Once
+
+// initPatternVecs 预计算复杂任务模式的语义向量。
+func initPatternVecs(embedder Embedder) {
+	patternVecsOnce.Do(func() {
+		if embedder == nil {
+			return
+		}
+		patternVecs = make(map[string]map[string]float64, len(complexTaskPatterns))
+		for _, p := range complexTaskPatterns {
+			patternVecs[p] = embedder.Embed(p)
+		}
+	})
+}
+
+// RouteBySemantic 通过语义匹配判断是否需要 pro 模型。
+// 当用户输入与任意"复杂任务"模式的语义相似度 ≥ complexTaskSimThreshold 时返回 "pro"。
+// embedder 为 nil 时返回空串(调用方决定回退)。
+const complexTaskSimThreshold = 0.6
+
+func RouteBySemantic(userMsg string, embedder Embedder) string {
+	if embedder == nil {
+		return ""
+	}
+	initPatternVecs(embedder)
+	userVec := embedder.Embed(userMsg)
+	if len(userVec) == 0 {
+		return ""
+	}
+	for _, p := range complexTaskPatterns {
+		pVec := patternVecs[p]
+		if len(pVec) == 0 {
+			continue
+		}
+		sim := cosineSimilarity(userVec, pVec)
+		if sim >= complexTaskSimThreshold {
+			return "pro"
+		}
+	}
+	return ""
+}
+
+// === 上下文感知路由 ===
+
+// RouteWithContext 在关键词路由基础上加入会话上下文感知 + 语义匹配。
+// 当启用 TopicGraph 且 ONNX 嵌入器时，短消息可能延续当前话题的模型选择。
+// 参数:
+//   userMsg  - 用户当前输入
+//   tg       - 主题追踪图(nil 时退化为纯关键词路由)
+// 返回 "flash" 或 "pro"。
+func RouteWithContext(userMsg string, tg *TopicGraph) string {
+	// 1. 当前规则: 关键词 + 长度
+	role := RouteByKeyword(userMsg)
+	if role == "pro" {
+		return role
+	}
+
+	// 2. 语义匹配(仅在 ONNX 嵌入器可用时)
+	if tg != nil && tg.embedder != nil {
+		if r := RouteBySemantic(userMsg, tg.embedder); r == "pro" {
+			return r
+		}
+	}
+
+	// 3. 上下文感知(仅在 TopicGraph 可用且会话已形成稳定关注点时)
+	if tg == nil || !tg.FocusEstablished() {
+		return role
+	}
+
+	sim := tg.SimilarityToSession(userMsg)
+
+	// 短消息 + 与会话重心相似度高 → 延续当前话题, 沿用上轮模型
+	if len([]rune(userMsg)) < 100 && sim > 0.3 && tg.LastModelRole != "" {
+		return tg.LastModelRole
+	}
+
+	// 完全偏离 → 新话题, flash 起步
+	if sim < 0.02 {
+		return "flash"
+	}
+
+	return role
 }
