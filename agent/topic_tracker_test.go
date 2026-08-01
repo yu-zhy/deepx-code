@@ -13,7 +13,7 @@ func (s *testSeg) Name() string                  { return "test" }
 
 // newTestGraph 创建带测试分词器的 TopicGraph(中文虚词过滤)。
 func newTestGraph() *TopicGraph {
-	return NewTopicGraph(&testSeg{})
+	return NewTopicGraph(&testSeg{}, nil)
 }
 
 func TestTokenizeLatin(t *testing.T) {
@@ -268,7 +268,7 @@ func (s *testSegmenter) Segment(text string) []string {
 func (s *testSegmenter) Name() string { return "test" }
 
 func TestTopicGraphUsesSegmenter(t *testing.T) {
-	tg := NewTopicGraph(&testSegmenter{})
+	tg := NewTopicGraph(&testSegmenter{}, nil)
 	tokens := tg.Segment("任何文本")
 	if len(tokens) != 2 || tokens[0] != "custom" {
 		t.Fatalf("expected segmenter output, got %v", tokens)
@@ -286,7 +286,7 @@ func TestTopicGraphUsesSegmenter(t *testing.T) {
 
 // TestTopicGraphNilSegmenter 验证无分词器时 TopicGraph 不创建主题。
 func TestTopicGraphNilSegmenter(t *testing.T) {
-	tg := NewTopicGraph(nil) // 无 segmenter
+	tg := NewTopicGraph(nil, nil) // 无 segmenter
 	_, isNew := tg.TrackMessage("关注点识别", 0)
 	if isNew {
 		t.Fatal("expected no topic created without segmenter")

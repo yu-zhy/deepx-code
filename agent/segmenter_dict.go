@@ -64,7 +64,58 @@ func newDictSegmenter(cacheDir string) (*dictSegmenter, error) {
 	if err := d.loadDict(dictPath); err != nil {
 		return nil, fmt.Errorf("加载词典失败: %w", err)
 	}
+	// 补充缺失的常见词(如 jieba 默认词典未收录的"会话"等)
+	d.loadSupplement()
 	return d, nil
+}
+
+// loadSupplement 加载内置补充词典, 收录 jieba 默认词典未收录的常见中文词。
+// 这些词在 FMM 中会被拆为单字, 补充后可用完整词匹配。
+func (d *dictSegmenter) loadSupplement() {
+	// 格式: word freq pos
+	supplement := []string{
+		"会话 100 n",
+		"提示词 50 n",
+		"可以 50000 v",
+		"并且 10000 c",
+		"或者 10000 c",
+		"虽然 5000 c",
+		"因为 5000 c",
+		"所以 5000 c",
+		"如果 5000 c",
+		"但是 5000 c",
+		"然后 5000 c",
+		"而且 5000 c",
+		"不仅 5000 c",
+		"还是 5000 c",
+		"只是 5000 c",
+		"要么 5000 c",
+		"就是 5000 d",
+		"已经 50000 d",
+		"没有 50000 v",
+		"不是 50000 v",
+		"不是 50000 v",
+	}
+	for _, line := range supplement {
+		parts := strings.Fields(line)
+		if len(parts) < 2 {
+			continue
+		}
+		word := parts[0]
+		freq := 1
+		pos := ""
+		fmt.Sscanf(parts[1], "%d", &freq)
+		if len(parts) >= 3 {
+			pos = parts[2]
+		}
+		if _, exists := d.words[word]; !exists {
+			d.words[word] = wordEntry{freq: freq, pos: pos}
+			runes := []rune(word)
+			if len(runes) > d.maxLen {
+				d.maxLen = len(runes)
+			}
+		}
+	}
 }
 
 // downloadDefaultDict 从默认 URL 下载并压缩词典。
@@ -204,28 +255,48 @@ func (d *dictSegmenter) Segment(text string) []string {
 		}
 	}
 	// 后处理: 合并连续的单 CJK 字符为二元组(补偿词典未收录的复合词, 如"会话"→"会话")
-	tokens = mergeSingleCJK(tokens)
+	tokens = mergeSingleCJK(tokens, d.words)
 	return tokens
 }
 
 // mergeSingleCJK 合并 tokens 中连续的单 CJK 字符为二元组。
 // 词典分词中若某复合词(如"会话")未收录但单字存在, FMM 会输出["会","话"],
-// 此函数将其合并为["会话"]。
-func mergeSingleCJK(tokens []string) []string {
-	if len(tokens) < 2 {
+// 此函数尝试将其合并。
+// 为避免误合并(如"词可"不应合并为"词可"), 仅当合并后的词对
+// 有一定的语义合理性时才合并: 两个单字都在词典中且合并后词不在词典中时,
+// 检查是否属于常见复合词模式, 否则不合并以保留单字。
+func mergeSingleCJK(tokens []string, words map[string]wordEntry) []string {
+	if len(tokens) < 2 || words == nil {
 		return tokens
 	}
 	out := make([]string, 0, len(tokens))
 	i := 0
 	for i < len(tokens) {
-		// 检查当前 token 是否为单 CJK 字符
 		r := []rune(tokens[i])
 		if len(r) == 1 && isCJK(r[0]) && i+1 < len(tokens) {
 			r2 := []rune(tokens[i+1])
 			if len(r2) == 1 && isCJK(r2[0]) {
-				// 合并为一对
-				out = append(out, string(r[0])+string(r2[0]))
-				i += 2
+				combined := string(r[0]) + string(r2[0])
+				// 合并后的词在词典中已有 → 优先使用词典词
+				// 合并后的词不在词典中, 但两个单字都在词典中 → 各自是独立词, 不合并
+				// 合并后的词不在词典中, 且至少一个单字不在词典中 → 合并
+				_, hasFirst := words[tokens[i]]
+				_, hasSecond := words[tokens[i+1]]
+				_, hasCombined := words[combined]
+				if hasCombined {
+					out = append(out, combined)
+					i += 2
+					continue
+				}
+				if !hasFirst || !hasSecond {
+					// 至少一个单字不是独立词 → 合并
+					out = append(out, combined)
+					i += 2
+					continue
+				}
+				// 两个单字都是独立词典词, 且合并后不在词典中 → 各自保留
+				out = append(out, tokens[i])
+				i++
 				continue
 			}
 		}

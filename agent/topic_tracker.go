@@ -34,21 +34,29 @@ type Topic struct {
 type TopicGraph struct {
 	Topics    []Topic
 	MsgTopics []int          // msgIdx → topicIdx (在 history 中的索引)
-	DocFreq   map[string]int // 文档频率(用于 IDF)
+	DocFreq   map[string]int // 文档频率(用于 TF-IDF 回退)
 	TotalDocs int
 	NextID    int
 
-	segmenter Segmenter // 分词器, 不序列化(由 TopicGraph 创建时注入)
+	segmenter Segmenter // 分词器, 不序列化
+	embedder  Embedder  // 嵌入器(TF-IDF/ONNX), 不序列化
+
+	LastModelRole string // 上一轮使用的模型("flash"或"pro"), 不序列化
 }
 
 // NewTopicGraph 创建空的 topic graph。
 // seg 为分词器, nil 时不启用主题追踪。
-func NewTopicGraph(seg Segmenter) *TopicGraph {
+// emb 为嵌入器, nil 时使用默认 TF-IDF。
+func NewTopicGraph(seg Segmenter, emb Embedder) *TopicGraph {
 	tg := &TopicGraph{
-		DocFreq: make(map[string]int),
+		DocFreq:  make(map[string]int),
+		embedder: emb,
+	}
+	if emb == nil {
+		tg.embedder = newTFIDFEmbedder()
 	}
 	if seg != nil {
-		tg.segmenter = seg
+		tg.segmenter = seg; tg.embedder = tg.embedder
 	}
 	return tg
 }
@@ -148,8 +156,10 @@ func (tg *TopicGraph) TrackMessage(content string, msgIdx int) (topicIdx int, is
 		return 0, false
 	}
 
-	tg.updateDocFreq(tokens)
-	vec := tg.extractTFIDF(tokens)
+	vec := tg.embedder.Embed(content)
+	if len(vec) == 0 {
+		vec = tg.extractTFIDF(tokens) // 回退: embedder 未就绪时用 TF-IDF
+	}
 
 	// 查找最相似的主题
 	bestTopic := -1
@@ -266,7 +276,8 @@ func mergeVectors(dst, src map[string]float64, rate float64) map[string]float64 
 // 用于会话恢复时从 gob 加载的历史重建主题追踪状态。
 func (tg *TopicGraph) Rebuild(history []ChatMessage) {
 	seg := tg.segmenter
-	*tg = *NewTopicGraph(nil)
+	emb := tg.embedder
+	*tg = *NewTopicGraph(nil, emb)
 	tg.segmenter = seg
 
 	for i, msg := range history {
@@ -459,4 +470,45 @@ func (tg *TopicGraph) FocusChanged(minMsgs int, lastFocusID *int) (changed bool,
 	}
 	*lastFocusID = cur
 	return true, tg.SessionFocus()
+}
+
+// EmbedderName 返回嵌入器名称, 用于 UI 判断。
+func (tg *TopicGraph) EmbedderName() string {
+	if tg.embedder != nil {
+		return tg.embedder.Name()
+	}
+	return "tfidf"
+}
+
+// === 发送前偏离检测 ===
+
+// DriftDetectThreshold 是"发送前偏离检测"的相似度阈值。
+// 用户输入与会话重心的相似度低于此值时, 提示用户确认是否发送。
+// 设为 0.02, 比 topicExtensionSim(0.05) 更严格, 只拦截明显偏离的输入。
+const DriftDetectThreshold = 0.02
+
+// FocusEstablished 判断会话是否已形成稳定的关注点(≥ 3 条消息)。
+func (tg *TopicGraph) FocusEstablished() bool {
+	total := 0
+	for _, t := range tg.Topics {
+		total += t.LastAt - t.CreateAt + 1
+	}
+	return total >= 3
+}
+
+// SimilarityToSession 返回文本与会话整体上下文的语义相似度(0~1)。
+// 使用 cosineSimilarity 比较文本向量与会话重心向量。
+func (tg *TopicGraph) SimilarityToSession(text string) float64 {
+	vec := tg.embedder.Embed(text)
+	if len(vec) == 0 {
+		vec = tg.extractTFIDF(tg.Segment(text))
+	}
+	if len(vec) == 0 {
+		return 0
+	}
+	centroid := tg.sessionCentroid()
+	if len(centroid) == 0 {
+		return 1.0 // 无重心 → 允许任意输入
+	}
+	return cosineSimilarity(vec, centroid)
 }

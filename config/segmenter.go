@@ -14,6 +14,9 @@ type SegmenterConfig struct {
 	Language string `yaml:"language,omitempty"`
 	// DictURL 自定义词典下载地址。空则使用默认 jieba 词典。
 	DictURL string `yaml:"dict_url,omitempty"`
+	// Embedder 嵌入器类型: "tfidf"(默认) / "onnx"(语义级)。
+	// 设为 "onnx" 时启用 ONNX Sentence Embeddings, 首次使用自动下载模型。
+	Embedder string `yaml:"embedder,omitempty"`
 }
 
 const segmenterFileName = "segmenter.yaml"

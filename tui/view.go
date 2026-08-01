@@ -573,14 +573,17 @@ func (m model) statusFooterLine(_ int) string {
 
 // topicBadge 返回当前主题标签, 无主题时返回空。
 func (m model) topicBadge() string {
-	if m.topicGraph == nil {
+	if m.session == nil {
 		return ""
 	}
-	focus := m.topicGraph.SessionFocus()
-	if focus == "" {
+	title := m.session.ConvTitle()
+	if title == "" {
 		return ""
 	}
-	return "📌 " + focus
+	if len([]rune(title)) > 20 {
+		title = string([]rune(title)[:20]) + "…"
+	}
+	return title
 }
 
 func statusIcon(s string) string {
@@ -875,6 +878,14 @@ func (m model) rightPanelView() string {
 		workspaceTitle += " " + subtle("("+m.session.SessionID()[:8]+")")
 	}
 	rows = append(rows, workspaceTitle, "  "+subtle(cwd), "")
+	if m.session != nil {
+		if title := m.session.ConvTitle(); title != "" {
+			if len([]rune(title)) > 30 {
+				title = string([]rune(title)[:30]) + "…"
+			}
+			rows = append(rows, "  "+subtle("📋 "+title))
+		}
+	}
 
 	// 模型厂商 section:api host(去 scheme / path),host 即可标识厂商。
 	endpoint := m.models.Flash.BaseURL
