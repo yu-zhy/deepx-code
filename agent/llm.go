@@ -602,6 +602,7 @@ func StartStream(
 	summary string, // 会话压缩摘要,垫在 system prompt 末尾;空串表示尚未压缩
 	forceRole string, // 用户锁定的模型角色("flash"/"pro");空串或 "auto" 表示走关键词路由
 	workingMode WorkingMode, // 工作模式:每轮把对应 skill 引导追加到最后一条 user 消息(renderWorkingMode)
+	reasoningEffort string, // 路由决策的推理深度(""/"medium"/"high");空时使用模型默认配置
 ) (tea.Cmd, <-chan tea.Msg) {
 	ch := make(chan tea.Msg, 128)
 
@@ -766,11 +767,16 @@ func StartStream(
 			// 渲染后的副本才是真正发出的输入 —— max_tokens 夹取按它估算(渲染会追加 OCR 文本等,
 			// 比规范 convo 大;按规范估会低估输入、夹不住,仍可能爆窗)。
 			rendered := renderConvoImages(renderWorkingMode(convo, workingMode), currentEntry.Vision)
+			// 路由决策的推理深度覆盖模型默认配置
+			effort := currentEntry.ReasoningEffort
+			if reasoningEffort != "" {
+				effort = reasoningEffort
+			}
 			assistantContent, reasoning, toolCalls, finishReason, usage, err := streamOnce(
 				ctx,
 				currentEntry.APIKey, currentEntry.BaseURL, currentEntry.Model,
 				rendered, clampMaxTokens(currentEntry.MaxTokens, currentEntry.ContextWindow, rendered), toolSpecs,
-				currentEntry.ReasoningEffort, currentEntry.Thinking,
+				effort, currentEntry.Thinking,
 				ch,
 			)
 			// 自愈兜底:被端点以"不支持图片输入"拒掉(无论 base64 是探测误判发的、还是历史里混进来的)→

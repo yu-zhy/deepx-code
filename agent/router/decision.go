@@ -1,0 +1,9 @@
+package router
+
+// RouteDecision 是路由决策结果，包含模型选择、推理深度和决策依据。
+type RouteDecision struct {
+	Role            string // "flash" / "pro"
+	ReasoningEffort string // "" / "medium" / "high"
+	Source          string // 决策来源: "semantic_simple" / "semantic_medium" / "semantic_complex" / "context" / "length" / "fallback"
+	Trace           string // 人类可读的决策依据
+}

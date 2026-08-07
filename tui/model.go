@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"deepx/agent"
+	"deepx/agent/router"
 	"deepx/config"
 	"deepx/mcp"
 	"deepx/session"
@@ -310,6 +311,10 @@ type model struct {
 	// topicGraph 是本地主题追踪图, 追踪对话主题的演化。
 	// 每轮 user 消息后自动更新, 供压缩时策略性选择保留内容(Phase 2)。
 	topicGraph *agent.TopicGraph
+	// router 是模型路由决策器, 组合语义/上下文/反馈分析。
+	router *router.Router
+	// reasoningEffort 本轮路由决策的推理深度(从 RouteDecision 提取)。
+	reasoningEffort string
 	// lastFocusID 上一次焦点话题 ID, 用于 FocusChanged 检测。
 	lastFocusID int
 
@@ -729,8 +734,10 @@ func initialModel(models agent.ModelConfig, needsSetup bool, version string, hub
 		}
 	}
 	var topicGraph *agent.TopicGraph
+	var route *router.Router
 	if segmenter != nil {
 		topicGraph = agent.NewTopicGraph(segmenter, embedder)
+		route = router.NewRouter(topicGraph)
 	}
 
 	m := model{
@@ -765,6 +772,7 @@ func initialModel(models agent.ModelConfig, needsSetup bool, version string, hub
 		srv:             srv,
 		webURL:          webURL,
 		topicGraph:      topicGraph,
+		router:          route,
 		inputHistoryIndex: -1,
 	}
 
@@ -1331,7 +1339,14 @@ func (m model) submitUserInput(input string) (model, tea.Cmd) {
 	// 上下文感知路由: 结合关键词 + 会话上下文决定起手模型。
 	forceRole := ""
 	if m.modelPin == "" || m.modelPin == "auto" {
-		role := agent.RouteWithContext(input, m.topicGraph)
+		role := ""
+		if m.router != nil {
+			dec := m.router.Decide(input)
+			role = dec.Role
+			m.reasoningEffort = dec.ReasoningEffort
+		} else {
+			role = agent.RouteByKeyword(input)
+		}
 		forceRole = role
 		m.activeModelRole = role
 		if role == "pro" {
@@ -1396,6 +1411,7 @@ func (m model) submitUserInput(input string) (model, tea.Cmd) {
 		m.summary,
 		effectiveRole,
 		m.workingMode,
+		m.reasoningEffort,
 	)
 	m.streamCh = ch
 	cmds = append(cmds, cmd)
